@@ -640,7 +640,7 @@ async function adjustBatchQty(batchId, delta) {
     
   if(fe || !fresh) return false;
 
-  const newQty = Number(fresh.qty || 0) + Number(delta || 0);
+ const newQty = Number((Number(fresh.qty || 0) + Number(delta || 0)).toFixed(6));
   if(newQty < 0) {
     console.warn('[stock] batch would go negative:', batchId, fresh.qty, delta);
     return false;
@@ -779,6 +779,31 @@ function renderExpiryBadge(expiryDate) {
   const info = expiryInfo(expiryDate);
   if(info.status === 'none') return '';
   return `<span class="chip ${info.cls}" style="font-size:10px;padding:2px 6px;">${esc(info.label)}</span>`;
+}
+
+/* Format base-unit qty into "3 strip + 7 tablet" when product has loose unit */
+function fmtStockQty(baseQty, product) {
+  const qty = Number(baseQty || 0);
+  const unit = (product && product.unit) || 'unit';
+  const looseUnit = product && product.loose_unit;
+  const cf = product ? Number(product.conversion_factor) : 1;
+
+  if(!looseUnit || !(cf > 1)) {
+    return fmtNum(qty) + ' ' + unit;
+  }
+
+  const sign = qty < 0 ? '-' : '';
+  const abs = Math.abs(qty);
+  const totalLoose = Math.round(abs * cf);
+  const fullBase = Math.floor(totalLoose / cf);
+  const loose = totalLoose % cf;
+
+  const parts = [];
+  if(fullBase > 0) parts.push(fullBase + ' ' + unit);
+  if(loose > 0)    parts.push(loose + ' ' + looseUnit);
+  if(!parts.length) parts.push('0 ' + unit);
+
+  return sign + parts.join(' + ');
 }
 
 /* ─────────────────────────────────────────────
@@ -1226,7 +1251,7 @@ function openBatchPicker(productId, currentBatchId, onPick) {
             ${expChip}
           </div>
           <div class="text-xs text-muted" style="margin-top:5px">
-            Qty: <b style="color:var(--text-main)">${fmtNum(b.qty)} ${esc(product.unit || '')}</b>
+           Qty: <b style="color:var(--text-main)">${fmtStockQty(b.qty, product)}</b>
             · Cost ${rs(b.cost)}
             · MRP ${rs(b.mrp)}
           </div>
@@ -3892,7 +3917,7 @@ function renderProducts(content) {
 }
 
 /* ─────────────────────────────────────────────
-   41. PRODUCT FORM MODAL
+   41. PRODUCT FORM MODAL (FIXED LOOSE UNIT UI)
    ───────────────────────────────────────────── */
 function openProductForm(existing, prefill, onCreated) {
   const isEdit = !!existing;
@@ -3967,7 +3992,7 @@ function openProductForm(existing, prefill, onCreated) {
         <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
           <div>
             <label class="label">Base Unit (e.g. Strip)</label>
-            <select class="input" name="unit">${unitOptions}</select>
+            <select class="input" name="unit" id="prf-unit">${unitOptions}</select>
           </div>
           <div>
             <label class="label">GST Rate</label>
@@ -3977,14 +4002,14 @@ function openProductForm(existing, prefill, onCreated) {
 
         <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px;background:var(--bg-app);border-radius:var(--radius-md);border:1px solid var(--border);">
           <div>
-            <label class="label">Loose Unit (Optional)</label>
-            <input class="input" name="loose_unit" value="${esc(p.loose_unit || '')}" placeholder="e.g. Tablet">
-            <div class="field-hint">Leave empty if not sold loose</div>
+            <label class="label">Loose Unit Name (Optional)</label>
+            <input class="input" name="loose_unit" value="${esc(p.loose_unit || '')}" placeholder="e.g. tablet">
+            <div class="field-hint">Type the unit name (tablet, capsule, ml). Leave empty if not sold loose.</div>
           </div>
           <div>
-            <label class="label">Qty per Base Unit</label>
-            <input class="input" type="number" step="any" min="1" name="conversion_factor" value="${p.conversion_factor || 1}" placeholder="e.g. 10">
-            <div class="field-hint">How many tablets in 1 strip?</div>
+            <label class="label">Loose Units in 1 <span id="prf-unit-label">${esc(p.unit || 'strip')}</span></label>
+            <input class="input" type="number" step="1" min="1" name="conversion_factor" value="${p.conversion_factor || 1}" placeholder="e.g. 15">
+            <div class="field-hint">How many <b>tablets</b> are inside 1 <b id="prf-unit-label2">${esc(p.unit || 'strip')}</b>?</div>
           </div>
         </div>
 
@@ -4033,6 +4058,18 @@ function openProductForm(existing, prefill, onCreated) {
       <button type="button" class="btn btn-primary" id="prf-save">${isEdit ? 'Update' : 'Save'}</button>
     </div>
   `, (root) => {
+    // Update unit labels dynamically
+    const unitSel = root.querySelector('#prf-unit');
+    if(unitSel) {
+      unitSel.addEventListener('change', () => {
+        const u = unitSel.value || 'strip';
+        const l1 = root.querySelector('#prf-unit-label');
+        const l2 = root.querySelector('#prf-unit-label2');
+        if(l1) l1.textContent = u;
+        if(l2) l2.textContent = u;
+      });
+    }
+
     // Toggle batch-managed fields
     const dualSel = root.querySelector('[name="batch_managed"]');
     const nbBlock = root.querySelector('#non-batch-block');
@@ -4043,7 +4080,6 @@ function openProductForm(existing, prefill, onCreated) {
         nbBlock.style.display = isNonBatch ? 'block' : 'none';
         
         if(isNonBatch && !nbBlock.querySelector('[name="mrp"]')) {
-          // Inject fields if they were conditionally rendered out
           nbBlock.innerHTML = `
             <div style="padding:16px;background:var(--primary-light);border-radius:var(--radius-md);border:1px solid var(--primary);margin-bottom:16px;">
               <div class="text-xs" style="font-weight:700;color:var(--primary);text-transform:uppercase;letter-spacing:0.4px;margin-bottom:12px;">Non-batch fields</div>
@@ -4070,6 +4106,26 @@ function openProductForm(existing, prefill, onCreated) {
       const fd   = new FormData(form);
       const name = (fd.get('name') || '').trim();
 
+      let looseUnit = (fd.get('loose_unit') || '').trim();
+      let convFactor = Number(fd.get('conversion_factor')) || 1;
+
+      // Auto-fix if user accidentally enters numbers backwards (like loose_unit="15", conv=1)
+      if(/^\d+(\.\d+)?$/.test(looseUnit) && convFactor === 1) {
+        const guessed = Number(looseUnit);
+        if(guessed > 1) {
+          convFactor = guessed;
+          looseUnit = 'tablet';
+          toast('Auto-corrected: Loose unit = tablet, Qty per strip = ' + convFactor, 'info');
+        }
+      }
+
+      // Clean up: if no loose unit, force conversion factor to 1
+      if(!looseUnit) {
+        convFactor = 1;
+      } else if(convFactor < 1) {
+        convFactor = 1;
+      }
+
       let isBatchManaged;
       if(!showBatchToggle) isBatchManaged = true;
       else if(isEdit) isBatchManaged = existing.batch_managed !== false;
@@ -4086,8 +4142,8 @@ function openProductForm(existing, prefill, onCreated) {
         schedule:        (fd.get('schedule') || '').trim(),
         notes:           (fd.get('notes') || '').trim(),
         batch_managed:   isBatchManaged,
-        loose_unit:      (fd.get('loose_unit') || '').trim() || null,
-        conversion_factor: Number(fd.get('conversion_factor')) || 1
+        loose_unit:      looseUnit || null,
+        conversion_factor: convFactor
       };
 
       let data;
@@ -4146,7 +4202,7 @@ function openQuickProductForm(onCreated) {
         
         <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
           <div>
-            <label class="label">Unit</label>
+            <label class="label">Base Unit</label>
             <select class="input" name="unit">
               ${PRODUCT_UNITS.map(u => `<option>${u}</option>`).join('')}
             </select>
@@ -4157,6 +4213,17 @@ function openQuickProductForm(onCreated) {
               <option value="">— Select —</option>
               ${MEDICINE_CATEGORIES.map(c => `<option>${c}</option>`).join('')}
             </select>
+          </div>
+        </div>
+
+        <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:12px;background:var(--bg-app);border-radius:var(--radius-md);border:1px solid var(--border);">
+          <div>
+            <label class="label">Loose Unit (Optional)</label>
+            <input class="input" name="loose_unit" placeholder="e.g. tablet">
+          </div>
+          <div>
+            <label class="label">Qty per Base Unit</label>
+            <input class="input" type="number" step="1" min="1" name="conversion_factor" value="1" placeholder="e.g. 15">
           </div>
         </div>
       </form>
@@ -4174,7 +4241,9 @@ function openQuickProductForm(onCreated) {
       const prefill = {
         name:     (fd.get('name') || '').trim(),
         unit:     fd.get('unit') || 'strip',
-        category: fd.get('category') || ''
+        category: fd.get('category') || '',
+        loose_unit: (fd.get('loose_unit') || '').trim(),
+        conversion_factor: Number(fd.get('conversion_factor')) || 1
       };
       closeModal(root);
       openProductForm(null, prefill, onCreated);
@@ -4187,6 +4256,10 @@ function openQuickProductForm(onCreated) {
       const fd   = new FormData(form);
       const name = (fd.get('name') || '').trim();
 
+      let looseUnit = (fd.get('loose_unit') || '').trim();
+      let convFactor = Number(fd.get('conversion_factor')) || 1;
+      if(!looseUnit) convFactor = 1;
+
       const data = {
         name,
         category:        fd.get('category') || '',
@@ -4198,6 +4271,8 @@ function openQuickProductForm(onCreated) {
         schedule:        '',
         notes:           '',
         batch_managed:   true,
+        loose_unit:      looseUnit || null,
+        conversion_factor: convFactor,
         mrp: 0, cost: 0, selling_price: 0, stock: 0
       };
 
@@ -4468,7 +4543,7 @@ function renderBatches(content) {
                 <div>${fmtDate(b.expiry_date)}</div>
                 <div style="margin-top:3px;">${renderExpiryBadge(b.expiry_date)}</div>
               </td>
-              <td style="text-align:right;font-weight:600;color:${isEmpty ? 'var(--text-light)' : (isExpired ? 'var(--danger)' : 'var(--text-main)')};">${fmtNum(b.qty)}</td>
+              <div style="font-weight:800;font-size:16px;color:${isEmpty ? 'var(--text-light)' : 'var(--text-main)'};">${fmtStockQty(b.qty, prod)}</div>
               <td style="text-align:right;" class="text-sm text-muted">${rs(b.cost)}</td>
               <td style="text-align:right;" class="text-sm text-muted">${rs(b.mrp)}</td>
               <td style="text-align:right;" class="text-sm">${rs(b.selling_price)}</td>
@@ -4608,7 +4683,7 @@ function openProductPickerForBatch() {
 }
 
 /* ─────────────────────────────────────────────
-   46. BATCH FORM MODAL
+   ADD / EDIT BATCH (Supports Base + Loose Units)
    ───────────────────────────────────────────── */
 function openBatchForm(existing, productId) {
   const isEdit = !!existing;
@@ -4620,6 +4695,11 @@ function openBatchForm(existing, productId) {
     return;
   }
 
+  const baseUnit   = product.unit || 'unit';
+  const looseUnit  = product.loose_unit || '';
+  const cf         = Number(product.conversion_factor) || 1;
+  const hasDualUnit = !!(looseUnit && cf > 1);
+
   const b = existing || {
     batch_no: '',
     expiry_date: '',
@@ -4630,9 +4710,40 @@ function openBatchForm(existing, productId) {
     supplier_id: product.supplier_id || null
   };
 
+  // Convert stored base qty into strips + loose for edit mode
+  let initBase  = Number(b.qty || 0);
+  let initLoose = 0;
+  if(hasDualUnit) {
+    const totalLoose = Math.round(initBase * cf);
+    initBase  = Math.floor(totalLoose / cf);
+    initLoose = totalLoose % cf;
+  }
+
   const supplierOptions = DB.suppliers
     .map(s => `<option value="${s.id}" ${b.supplier_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`)
     .join('');
+
+  const qtyFieldsHTML = hasDualUnit ? `
+    <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
+      <div>
+        <label class="label">Quantity (${esc(baseUnit)}s) *</label>
+        <input class="input" type="number" step="any" min="0" name="qty_base" required value="${initBase}">
+        <div class="field-hint">Full ${esc(baseUnit)}s in this batch</div>
+      </div>
+      <div>
+        <label class="label">Loose (${esc(looseUnit)})</label>
+        <input class="input" type="number" step="any" min="0" name="qty_loose" value="${initLoose}">
+        <div class="field-hint">1 ${esc(baseUnit)} = ${cf} ${esc(looseUnit)}</div>
+      </div>
+    </div>
+    <div id="bf-qty-preview" style="padding:10px 12px;background:var(--bg-app);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;font-weight:600;color:var(--text-main);"></div>
+  ` : `
+    <div>
+      <label class="label">Quantity (${esc(baseUnit)}) *</label>
+      <input class="input" type="number" step="any" min="0" name="qty" required value="${initBase}">
+      <div class="field-hint">Current sellable quantity in this batch</div>
+    </div>
+  `;
 
   openModal(`
     <div class="modal-header">
@@ -4656,36 +4767,32 @@ function openBatchForm(existing, productId) {
           </div>
         </div>
 
+        ${qtyFieldsHTML}
+
         <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
           <div>
-            <label class="label">Quantity *</label>
-            <input class="input" type="number" step="any" min="0" name="qty" required value="${b.qty || 0}">
-            <div class="field-hint">Current sellable quantity in this batch</div>
-          </div>
-          <div>
-            <label class="label">Cost / Unit (₹)</label>
+            <label class="label">Cost / ${esc(baseUnit)} (₹)</label>
             <input class="input" type="number" step="any" min="0" name="cost" value="${b.cost || 0}">
           </div>
+          <div>
+            <label class="label">MRP / ${esc(baseUnit)} (₹)</label>
+            <input class="input" type="number" step="any" min="0" name="mrp" value="${b.mrp || 0}">
+          </div>
         </div>
 
         <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
           <div>
-            <label class="label">MRP (₹)</label>
-            <input class="input" type="number" step="any" min="0" name="mrp" value="${b.mrp || 0}">
+            <label class="label">Selling Price / ${esc(baseUnit)} (₹)</label>
+            <input class="input" type="number" step="any" min="0" name="selling_price" value="${b.selling_price || 0}">
+            <div class="field-hint">Defaults to MRP if left 0${hasDualUnit ? ' · Per ' + esc(looseUnit) + ' auto-calculated at billing' : ''}</div>
           </div>
           <div>
-            <label class="label">Selling Price (₹)</label>
-            <input class="input" type="number" step="any" min="0" name="selling_price" value="${b.selling_price || 0}">
-            <div class="field-hint">Defaults to MRP if left 0</div>
+            <label class="label">Supplier</label>
+            <select class="input" name="supplier_id">
+              <option value="">— None —</option>
+              ${supplierOptions}
+            </select>
           </div>
-        </div>
-
-        <div>
-          <label class="label">Supplier</label>
-          <select class="input" name="supplier_id">
-            <option value="">— None —</option>
-            ${supplierOptions}
-          </select>
         </div>
       </form>
     </div>
@@ -4698,12 +4805,36 @@ function openBatchForm(existing, productId) {
     const mrpInput = root.querySelector('[name="mrp"]');
     const spInput  = root.querySelector('[name="selling_price"]');
 
-    if(!isEdit) {
+    if(!isEdit && mrpInput && spInput) {
       mrpInput.addEventListener('input', () => {
         if(!spInput.value || Number(spInput.value) === 0) {
           spInput.value = mrpInput.value;
         }
       });
+    }
+
+    // Live preview for dual unit
+    const baseInput  = root.querySelector('[name="qty_base"]');
+    const looseInput = root.querySelector('[name="qty_loose"]');
+    const previewEl  = root.querySelector('#bf-qty-preview');
+
+    function updatePreview() {
+      if(!hasDualUnit || !previewEl) return;
+      const strips = Number(baseInput.value) || 0;
+      const loose  = Number(looseInput.value) || 0;
+      const totalLoose = Math.round(strips * cf) + Math.round(loose);
+      const storedBase = totalLoose / cf;
+      const normStrips = Math.floor(totalLoose / cf);
+      const normLoose  = totalLoose % cf;
+
+      let normText = `${normStrips} ${baseUnit}` + (normLoose > 0 ? ` + ${normLoose} ${looseUnit}` : '');
+      previewEl.innerHTML = `Total: <b>${totalLoose} ${esc(looseUnit)}</b> (${esc(normText)}) · Stored as <b>${fmtNum(Number(storedBase.toFixed(4)))} ${esc(baseUnit)}</b>`;
+    }
+
+    if(baseInput && looseInput) {
+      baseInput.addEventListener('input', updatePreview);
+      looseInput.addEventListener('input', updatePreview);
+      updatePreview();
     }
 
     root.querySelector('#bf-save').onclick = async () => {
@@ -4714,15 +4845,28 @@ function openBatchForm(existing, productId) {
 
       const batch_no = (fd.get('batch_no') || '').trim();
       const expiry   = fd.get('expiry_date') || '';
-      const qty      = Number(fd.get('qty')) || 0;
       const cost     = Number(fd.get('cost')) || 0;
       const mrp      = Number(fd.get('mrp')) || 0;
       const sp       = Number(fd.get('selling_price')) || mrp;
       const supId    = fd.get('supplier_id') || null;
 
+      let qty = 0;
+      if(hasDualUnit) {
+        const strips = Number(fd.get('qty_base')) || 0;
+        const loose  = Number(fd.get('qty_loose')) || 0;
+        if(strips < 0 || loose < 0) {
+          toast('Quantity cannot be negative', 'error');
+          return;
+        }
+        const totalLoose = Math.round(strips * cf) + Math.round(loose);
+        qty = Number((totalLoose / cf).toFixed(6)); // e.g. 52/15 = 3.466667
+      } else {
+        qty = Number(fd.get('qty')) || 0;
+        if(qty < 0) { toast('Quantity cannot be negative', 'error'); return; }
+      }
+
       if(!batch_no) { toast('Batch number is required', 'error'); return; }
       if(!expiry) { toast('Expiry date is required', 'error'); return; }
-      if(qty < 0) { toast('Quantity cannot be negative', 'error'); return; }
 
       if(!isEdit) {
         const dup = DB.product_batches.find(x =>
